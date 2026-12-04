@@ -18,7 +18,7 @@ Turn a URL into rendered HTML, readable Markdown, structured data, or a PNG scre
 - No automatic retries of metered requests or browser creation.
 
 
-> This branch targets 0.2.0. Build/install this checkout until the registry release is available. Published 0.1.0 does not support the current screenshot, JSON and cloud-browser contracts. See the [migration guide](./MIGRATION.md).
+> Use 0.2.0 or newer for the current screenshot, JSON and cloud-browser contracts. Upgrading from 0.1.0? Read the [migration guide](./MIGRATION.md).
 
 ## Install
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 — 2026-12-04
 
 - Adapt screenshot JSON URLs with credential-free, bounded PNG downloads; retain byte-returning screenshot methods.
 - Add generic JSON and multi-format captures, new extraction/cache options and Similar Sites.
