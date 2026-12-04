@@ -1,0 +1,2 @@
+include README.md README.zh-CN.md CHANGELOG.md MIGRATION.md LICENSE
+recursive-include examples *.py

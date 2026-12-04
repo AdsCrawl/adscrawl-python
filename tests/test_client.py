@@ -44,8 +44,8 @@ class Response:
         self.headers = headers or {}
         self.closed = False
 
-    def read(self):
-        return self.body
+    def read(self, size=-1):
+        return self.body if size < 0 else self.body[:size]
 
     def getcode(self):
         return self.status
@@ -103,7 +103,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(request.method, "POST")
         self.assertEqual(body(transport.calls[0])["contentMode"], "markdown")
         self.assertEqual(headers(transport.calls[0])["x-api-key"], "test-key")
-        self.assertEqual(timeout, 90)
+        self.assertEqual(timeout, 160)
 
     def test_standard_library_transport_and_redirect_policy(self):
         seen = []
@@ -150,12 +150,12 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(AdsCrawlResponseError):
             self.client(Response(b"   "))[0].html({"url": "https://www.adscrawl.net"})
         with self.assertRaises(AdsCrawlResponseError):
-            self.client(Response({"unexpected": True}))[0].article({"url": "https://www.adscrawl.net"})
+            self.client(Response([]))[0].article({"url": "https://www.adscrawl.net"})
 
     def test_screenshot_requires_png(self):
-        self.assertEqual(self.client(Response(PNG))[0].screenshot({"url": "https://www.adscrawl.net"}), PNG)
+        self.assertEqual(self.client(Response({"screenshot": "https://images.example/page.png"}), Response(PNG))[0].screenshot({"url": "https://www.adscrawl.net"}), PNG)
         with self.assertRaises(AdsCrawlResponseError):
-            self.client(Response(b"jpeg"))[0].screenshot({"url": "https://www.adscrawl.net"})
+            self.client(Response({"screenshot": "https://images.example/page.png"}), Response(b"jpeg"))[0].screenshot({"url": "https://www.adscrawl.net"})
 
     def test_routing_validation(self):
         client, transport = self.client(Response("unused"))
@@ -179,8 +179,8 @@ class ClientTests(unittest.TestCase):
         )
         client, _ = self.client(response)
         with self.assertRaises(AdsCrawlAPIError) as caught:
-            client.cloud_browsers.launch({
-                "proxy": {"server": "http://proxy.test:8080", "username": "user-secret", "password": "password-secret"}
+            client.html({
+                "url": "https://example.com", "proxy": {"server": "http://proxy.test:8080", "username": "user-secret", "password": "password-secret"}
             })
         error = caught.exception
         self.assertEqual(error.status, 400)
@@ -234,19 +234,74 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(client.cloud_browsers.create()["id"], "browser-1")
         self.assertEqual(client.cloud_browsers.get("browser-1"), PROFILE)
         proxy = {"server": "http://proxy.test:8080"}
-        client.cloud_browsers.start("browser-1", {"proxy": proxy})
+        client.cloud_browsers.start("browser-1")
         client.cloud_browsers.stop("browser-1")
-        self.assertEqual(client.cloud_browsers.launch({"proxy": proxy}), launched)
-        self.assertEqual(transport.calls[-1][1], 195)
+        self.assertEqual(transport.calls[-1][1], 160)
         self.assertIs(client.cloudBrowsers, client.cloud_browsers)
 
-    def test_cloud_starts_require_proxy_without_sending_request(self):
+    def test_cloud_rejects_legacy_start_overrides_and_launch_without_sending_request(self):
         client, transport = self.client(Response({}))
         with self.assertRaises(TypeError):
-            client.cloud_browsers.start("browser-1", {})
+            client.cloud_browsers.start("browser-1", {"proxy": {}})
         with self.assertRaises(TypeError):
             client.cloud_browsers.launch({})
         self.assertEqual(transport.calls, [])
+    def test_new_json_formats_and_screenshot_download_contract(self):
+        extracted = {"products": [{"name": "Example", "price": 10}]}
+        envelope = {"json": extracted, "markdown": "# Example"}
+        client, transport = self.client(Response(extracted), Response(envelope), Response({"screenshot": "https://images.example/page.png"}), Response(PNG))
+        self.assertEqual(client.json({"url": "https://example.com"}), extracted)
+        formats = ["markdown", {"type": "json", "prompt": "Extract products", "schema": {"type": "object"}}]
+        self.assertEqual(client.capture({"url": "https://example.com", "formats": formats}), envelope)
+        self.assertNotIn("contentMode", body(transport.calls[1]))
+        self.assertEqual(client.screenshot({"url": "https://example.com"}), PNG)
+        self.assertNotIn("x-api-key", headers(transport.calls[3]))
+        with self.assertRaises(TypeError):
+            client.html({"url": "https://example.com", "contentMode": "json", "formats": formats})
+
+    def test_invalid_screenshot_url_and_bounded_download(self):
+        for url in ["http://images.example/x", "https://user:pass@images.example/x", "file:///tmp/x"]:
+            client, transport = self.client(Response({"screenshot": url}))
+            with self.assertRaises(AdsCrawlResponseError):
+                client.screenshot({"url": "https://example.com"})
+            self.assertEqual(len(transport.calls), 1)
+        response = Response(PNG + b"x" * (8 * 1024 * 1024))
+        client, _ = self.client(Response({"screenshot": "https://images.example/x"}), response)
+        with self.assertRaises(AdsCrawlResponseError):
+            client.screenshot({"url": "https://example.com"})
+        self.assertTrue(response.closed)
+
+    def test_cloud_summary_filters_empty_start_and_file_operations(self):
+        summary = {"id": "p", "remark": "", "updatedAt": "", "lastOpenedAt": None, "runtime": {"status": "stopped"}}
+        listing = {"ok": True, "data": [summary], "pagination": {}, "limit": 10, "runningLimit": 2, "runningCount": 0}
+        running = {"ok": True, "runtime": {"status": "running", "cdpBaseUrl": None}, "cdpErrorCode": "CLOUD_CDP_UNAVAILABLE"}
+        lease = {"cdpToken": "cdp-secret", "connectionId": "a" * 32, "leaseId": "b" * 32}
+        client, transport = self.client(Response(listing), Response(summary), Response(running), Response({"ok": True}), Response({"ok": True}), Response({"ok": True, "webSocketDebuggerUrl": "wss://example/cdp"}), Response({"fileId": "f", "name": "report Q3.pdf", "size": 0}), Response({"downloads": []}), Response(b"download"), Response({"ok": True, "runtime": {"status": "stopping"}}, 202))
+        self.assertEqual(client.cloud_browsers.list({"id": ["a", "b"], "remark": "A B", "status": "stopped", "region": "US"}), listing)
+        self.assertIn("id=a&id=b", transport.calls[0][0].full_url)
+        self.assertIn("remark=A+B", transport.calls[0][0].full_url)
+        self.assertEqual(client.cloud_browsers.get("p"), summary)
+        self.assertEqual(client.cloud_browsers.start("p"), running)
+        self.assertEqual(body(transport.calls[2]), {})
+        client.cloud_browsers.update("p", {"browserSettings": {"countryCode": "US"}, "accounts": []})
+        client.cloud_browsers.delete("p")
+        client.cloud_browsers.cdp_endpoint("p", "s")
+        client.cloud_browsers.upload_file("p", "s", lease, "report Q3.pdf", b"")
+        client.cloud_browsers.list_downloads("p", "s", lease)
+        self.assertEqual(client.cloud_browsers.download_file("p", "s", "f/1", lease), b"download")
+        self.assertEqual(headers(transport.calls[6])["content-length"], "0")
+        self.assertEqual(headers(transport.calls[6])["x-cloud-file-name"], "report%20Q3.pdf")
+        self.assertEqual(headers(transport.calls[7])["x-cloud-cdp-lease"], lease["leaseId"])
+        self.assertEqual(client.cloud_browsers.stop("p")["runtime"]["status"], "stopping")
+        with self.assertRaises(TypeError):
+            client.cloud_browsers.upload_file("p", "s", lease, "../file", b"")
+
+    def test_similar_sites_preserves_twenty_results(self):
+        result = {"target": {}, "candidates": [{"url": "https://github.com/AdsCrawl/skills?tab=readme#install", "score": 85}] * 20}
+        client, _ = self.client(Response(result))
+        self.assertEqual(client.similar_sites({"url": "https://example.com", "limit": 20}), result)
+        with self.assertRaises(TypeError):
+            client.similar_sites({"url": "https://example.com", "limit": 21})
 
 
 class AsyncClientTests(unittest.IsolatedAsyncioTestCase):
@@ -258,6 +313,15 @@ class AsyncClientTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session, SESSION)
             self.assertEqual(await client.cdp.close(session["sessionId"]), {"ok": True})
             self.assertIs(client.cloudBrowsers, client.cloud_browsers)
+    async def test_async_new_contracts(self):
+        lease = {"cdpToken": "secret", "connectionId": "a" * 32, "leaseId": "b" * 32}
+        transport = Transport(Response({"items": []}), Response({"markdown": "# Page"}), Response({"screenshot": "https://images.example/x"}), Response(PNG), Response({"ok": True, "runtime": {"status": "running", "cdpBaseUrl": None}}), Response({"downloads": []}))
+        client = AsyncAdsCrawl(api_key="test-key", transport=transport)
+        self.assertEqual(await client.json({"url": "https://example.com"}), {"items": []})
+        self.assertEqual(await client.capture({"url": "https://example.com", "formats": ["markdown"]}), {"markdown": "# Page"})
+        self.assertEqual(await client.screenshot({"url": "https://example.com"}), PNG)
+        self.assertIsNone((await client.cloud_browsers.start("p"))["runtime"]["cdpBaseUrl"])
+        self.assertEqual(await client.cloud_browsers.list_downloads("p", "s", lease), {"downloads": []})
 
 
 if __name__ == "__main__":

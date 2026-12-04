@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import socket
 from typing import Any, Callable, Mapping, Optional
 from urllib.error import HTTPError, URLError
@@ -73,7 +74,6 @@ def _cloud(value: Any) -> bool:
         _is_record(value)
         and isinstance(value.get("id"), str)
         and _runtime(value.get("runtime"))
-        and _is_record(value.get("browserSettings"))
     )
 
 
@@ -140,8 +140,7 @@ class AdsCrawl:
         ):
             raise TypeError("base_url must be an HTTP(S) URL without credentials, query, or fragment.")
         self._base_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", ""))
-        self._timeout_ms = _timeout(timeout_ms, 90_000)
-        self._custom_timeout = timeout_ms is not None
+        self._timeout_ms = _timeout(timeout_ms, 160_000)
         self._transport = transport or _default_open
 
         self.spa = _Spa(self)
@@ -150,20 +149,10 @@ class AdsCrawl:
         self.cloudBrowsers = self.cloud_browsers
 
     def html(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> Any:
-        mode = params.get("contentMode", "html")
-        if mode == "json":
-            return self._json(
-                "POST",
-                "/html",
-                params,
-                timeout_ms=timeout_ms,
-                guard=lambda value: _is_record(value)
-                and isinstance(value.get("title"), str)
-                and isinstance(value.get("content"), str)
-                and isinstance(value.get("textContent"), str)
-                and isinstance(value.get("length"), (int, float))
-                and not isinstance(value.get("length"), bool),
-            )
+        if "formats" in params and "contentMode" in params:
+            raise TypeError("formats and contentMode cannot be combined.")
+        if params.get("contentMode") == "json" or "formats" in params:
+            return self._json("POST", "/html", params, timeout_ms=timeout_ms)
         data = self._request("POST", "/html", params, timeout_ms=timeout_ms)
         text = data.decode("utf-8", errors="replace")
         if not text.strip():
@@ -175,16 +164,44 @@ class AdsCrawl:
         body["contentMode"] = "markdown"
         return self.html(body, timeout_ms=timeout_ms)
 
+    def capture(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        if not params.get("formats"):
+            raise TypeError("capture requires a nonempty formats list.")
+        return self.html(params, timeout_ms=timeout_ms)
+
+    def json(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return self.html({**params, "contentMode": "json"}, timeout_ms=timeout_ms)
+
     def article(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
-        body = dict(params)
-        body["contentMode"] = "json"
-        return self.html(body, timeout_ms=timeout_ms)
+        """Deprecated alias for json(); no fixed article schema is guaranteed."""
+        return self.json(params, timeout_ms=timeout_ms)
+
+    def screenshot_url(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return self._json("POST", "/screenshot", params, timeout_ms=timeout_ms,
+                          guard=lambda value: _is_record(value) and isinstance(value.get("screenshot"), str))
 
     def screenshot(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> bytes:
-        data = self._request("POST", "/screenshot", params, timeout_ms=timeout_ms)
+        url = self.screenshot_url(params, timeout_ms=timeout_ms)["screenshot"]
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError()
+        except ValueError:
+            raise AdsCrawlResponseError("Invalid screenshot URL.") from None
+        data = self._request("GET", "", None, timeout_ms=timeout_ms, authenticate=False,
+                             absolute_url=url, additional_secrets=[url], max_bytes=8 * 1024 * 1024)
         if not data.startswith(_PNG_SIGNATURE):
             raise AdsCrawlResponseError("AdsCrawl returned an invalid PNG screenshot.")
         return data
+
+    def similar_sites(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        limit = params.get("limit", 10)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+            raise TypeError("limit must be an integer from 1 to 20.")
+        return self._json("POST", "/similar-sites", params, timeout_ms=timeout_ms,
+                          guard=lambda v: _is_record(v) and _is_record(v.get("target"))
+                          and isinstance(v.get("candidates"), list)
+                          and all(_is_record(c) and isinstance(c.get("url"), str) for c in v["candidates"]))
 
     def _json(
         self,
@@ -196,6 +213,7 @@ class AdsCrawl:
         guard: Callable[[Any], bool] = _is_record,
         authenticate: bool = True,
         secrets: Optional[list[str]] = None,
+        **transport_options: Any,
     ) -> Any:
         raw = self._request(
             method,
@@ -204,6 +222,7 @@ class AdsCrawl:
             timeout_ms=timeout_ms,
             authenticate=authenticate,
             additional_secrets=secrets or [],
+            **transport_options,
         )
         try:
             value = json.loads(raw.decode("utf-8"))
@@ -222,17 +241,24 @@ class AdsCrawl:
         timeout_ms: Optional[int],
         authenticate: bool = True,
         additional_secrets: Optional[list[str]] = None,
+        absolute_url: Optional[str] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
+        raw_body: Optional[bytes] = None,
+        max_bytes: Optional[int] = None,
     ) -> bytes:
         _validate_routing(body)
         selected_timeout = _timeout(timeout_ms, self._timeout_ms)
-        headers = {"User-Agent": "adscrawl-python/0.1.0", "Accept": "*/*"}
+        headers = {"User-Agent": "adscrawl-python/0.2.0", "Accept": "*/*"}
         if authenticate:
             headers["X-API-Key"] = self._api_key
         encoded: Optional[bytes] = None
         if body is not None:
             headers["Content-Type"] = "application/json"
             encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        request = Request(f"{self._base_url}{path}", data=encoded, headers=headers, method=method)
+        headers.update(extra_headers or {})
+        if raw_body is not None:
+            encoded = raw_body
+        request = Request(absolute_url or f"{self._base_url}{path}", data=encoded, headers=headers, method=method)
         secret_values = [self._api_key, *collect_secrets(body), *(additional_secrets or [])]
         response: Any = None
         try:
@@ -240,7 +266,9 @@ class AdsCrawl:
             status_value = getattr(response, "status", None)
             status = int(status_value if status_value is not None else response.getcode())
             response_headers = _headers_dict(getattr(response, "headers", None))
-            data = response.read()
+            data = response.read(max_bytes + 1) if max_bytes is not None else response.read()
+            if max_bytes is not None and len(data) > max_bytes:
+                raise AdsCrawlResponseError("Download exceeds size limit.")
             if status < 200 or status >= 300:
                 self._raise_api_error(status, data, response_headers, secret_values)
             return data
@@ -397,10 +425,10 @@ class _CloudBrowsers:
 
     def list(self, params: Optional[Mapping[str, Any]] = None, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
         query = {}
-        for name in ("page", "pageSize"):
+        for name in ("page", "pageSize", "remark", "status", "region", "id"):
             if params is not None and name in params:
                 query[name] = params[name]
-        path = f"/cloud-browsers?{urlencode(query)}" if query else "/cloud-browsers"
+        path = f"/cloud-browsers?{urlencode(query, doseq=True)}" if query else "/cloud-browsers"
         return self._client._json(
             "GET",
             path,
@@ -428,20 +456,18 @@ class _CloudBrowsers:
             "GET", f"/cloud-browsers/{_resource_id(browser_id)}", timeout_ms=timeout_ms, guard=_cloud
         )
 
-    @staticmethod
-    def _require_proxy(params: Mapping[str, Any]) -> None:
-        if not _is_record(params.get("proxy")):
-            raise TypeError("Cloud browser starts and launches require an explicit top-level proxy.")
+    def update(self, browser_id: str, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return self._client._json("PATCH", f"/cloud-browsers/{_resource_id(browser_id)}", params, timeout_ms=timeout_ms, guard=_ok)
 
-    def start(self, browser_id: str, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
-        self._require_proxy(params)
-        return self._client._json(
-            "POST",
-            f"/cloud-browsers/{_resource_id(browser_id)}/start",
-            params,
-            timeout_ms=timeout_ms,
-            guard=lambda value: _ok(value) and _runtime(value.get("runtime")),
-        )
+    def delete(self, browser_id: str, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return self._client._json("DELETE", f"/cloud-browsers/{_resource_id(browser_id)}", timeout_ms=timeout_ms, guard=_ok)
+
+    def start(self, browser_id: str, params: Optional[Mapping[str, Any]] = None, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        body = dict(params or {})
+        if any(key in body for key in ("proxy", "cookies", "fingerprint")):
+            raise TypeError("Save proxy, cookies and fingerprint in browserSettings using create/update before start.")
+        return self._client._json("POST", f"/cloud-browsers/{_resource_id(browser_id)}/start", body,
+                                 timeout_ms=timeout_ms, guard=lambda v: _ok(v) and _runtime(v.get("runtime")))
 
     def stop(self, browser_id: str, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
         return self._client._json(
@@ -452,21 +478,43 @@ class _CloudBrowsers:
         )
 
     def launch(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
-        self._require_proxy(params)
-        effective = timeout_ms
-        if effective is None and not self._client._custom_timeout:
-            effective = 195_000
-        return self._client._json(
-            "POST",
-            "/cloud-browsers/launch",
-            params,
-            timeout_ms=effective,
-            guard=lambda value: _ok(value)
-            and isinstance(value.get("id"), str)
-            and value.get("source") == "launch"
-            and value.get("deleteOnStop") is False
-            and _runtime(value.get("runtime")),
-        )
+        raise TypeError("Cloud browser launch was removed (CLOUD_BROWSER_LAUNCH_REMOVED). Use create(), then start(id).")
+
+    def cdp_endpoint(self, browser_id: str, session_id: str, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return self._client._json("GET", f"{_file_path(browser_id, session_id)}/cdp-endpoint", timeout_ms=timeout_ms,
+                                 guard=lambda v: _ok(v) and isinstance(v.get("webSocketDebuggerUrl"), str))
+
+    def upload_file(self, browser_id: str, session_id: str, lease: Mapping[str, str], name: str, data: bytes,
+                    *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        if not 1 <= len(name.encode("utf-8")) <= 240 or name.strip() != name or name in {".", ".."} or re.search(r"[/\\\x00-\x1f\x7f]", name):
+            raise TypeError("Invalid upload filename.")
+        if not isinstance(data, bytes) or len(data) > 32 * 1024 * 1024:
+            raise TypeError("Upload must be bytes, at most 32 MiB.")
+        headers = {**_lease_headers(lease), "X-Cloud-File-Name": quote(name, safe=""),
+                   "Content-Type": "application/octet-stream", "Content-Length": str(len(data))}
+        return self._client._json("POST", f"{_file_path(browser_id, session_id)}/files", timeout_ms=timeout_ms,
+                                 extra_headers=headers, raw_body=data, secrets=list(lease.values()),
+                                 guard=lambda v: _is_record(v) and isinstance(v.get("fileId"), str) and isinstance(v.get("size"), int))
+
+    def list_downloads(self, browser_id: str, session_id: str, lease: Mapping[str, str], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return self._client._json("GET", f"{_file_path(browser_id, session_id)}/downloads", timeout_ms=timeout_ms,
+                                 extra_headers=_lease_headers(lease), secrets=list(lease.values()),
+                                 guard=lambda v: _is_record(v) and isinstance(v.get("downloads"), list))
+
+    def download_file(self, browser_id: str, session_id: str, file_id: str, lease: Mapping[str, str], *, timeout_ms: Optional[int] = None) -> bytes:
+        return self._client._request("GET", f"{_file_path(browser_id, session_id)}/downloads/{_resource_id(file_id)}/content", None,
+                                    timeout_ms=timeout_ms, extra_headers=_lease_headers(lease), additional_secrets=list(lease.values()),
+                                    max_bytes=128 * 1024 * 1024)
+
+
+def _file_path(browser_id: str, session_id: str) -> str:
+    return f"/cloud-browsers/{_resource_id(browser_id)}/sessions/{_resource_id(session_id)}"
+
+
+def _lease_headers(lease: Mapping[str, str]) -> dict[str, str]:
+    if not lease.get("cdpToken") or re.search(r"[\r\n]", lease["cdpToken"]) or any(not re.fullmatch(r"[a-f0-9]{32}", lease.get(key, "")) for key in ("connectionId", "leaseId")):
+        raise TypeError("Invalid CDP file lease.")
+    return {"X-Cloud-CDP-Token": lease["cdpToken"], "X-Cloud-CDP-Connection": lease["connectionId"], "X-Cloud-CDP-Lease": lease["leaseId"]}
 
 
 class AsyncAdsCrawl:
@@ -500,6 +548,18 @@ class AsyncAdsCrawl:
 
     async def screenshot(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> bytes:
         return await asyncio.to_thread(self._sync.screenshot, params, timeout_ms=timeout_ms)
+
+    async def capture(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.capture, params, timeout_ms=timeout_ms)
+
+    async def json(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.json, params, timeout_ms=timeout_ms)
+
+    async def screenshot_url(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.screenshot_url, params, timeout_ms=timeout_ms)
+
+    async def similar_sites(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.similar_sites, params, timeout_ms=timeout_ms)
 
 
 class _AsyncSpa:
@@ -549,7 +609,7 @@ class _AsyncCloudBrowsers:
     async def get(self, browser_id: str, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
         return await asyncio.to_thread(self._sync.get, browser_id, timeout_ms=timeout_ms)
 
-    async def start(self, browser_id: str, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+    async def start(self, browser_id: str, params: Optional[Mapping[str, Any]] = None, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
         return await asyncio.to_thread(self._sync.start, browser_id, params, timeout_ms=timeout_ms)
 
     async def stop(self, browser_id: str, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
@@ -557,3 +617,21 @@ class _AsyncCloudBrowsers:
 
     async def launch(self, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
         return await asyncio.to_thread(self._sync.launch, params, timeout_ms=timeout_ms)
+
+    async def update(self, browser_id: str, params: Mapping[str, Any], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.update, browser_id, params, timeout_ms=timeout_ms)
+
+    async def delete(self, browser_id: str, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.delete, browser_id, timeout_ms=timeout_ms)
+
+    async def cdp_endpoint(self, browser_id: str, session_id: str, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.cdp_endpoint, browser_id, session_id, timeout_ms=timeout_ms)
+
+    async def upload_file(self, browser_id: str, session_id: str, lease: Mapping[str, str], name: str, data: bytes, *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.upload_file, browser_id, session_id, lease, name, data, timeout_ms=timeout_ms)
+
+    async def list_downloads(self, browser_id: str, session_id: str, lease: Mapping[str, str], *, timeout_ms: Optional[int] = None) -> dict[str, Any]:
+        return await asyncio.to_thread(self._sync.list_downloads, browser_id, session_id, lease, timeout_ms=timeout_ms)
+
+    async def download_file(self, browser_id: str, session_id: str, file_id: str, lease: Mapping[str, str], *, timeout_ms: Optional[int] = None) -> bytes:
+        return await asyncio.to_thread(self._sync.download_file, browser_id, session_id, file_id, lease, timeout_ms=timeout_ms)

@@ -12,6 +12,9 @@
 
 支持 Python 3.9+，提供同步与异步客户端，零运行时依赖。请求参数沿用 API 和 TypeScript SDK 的 camelCase 字段，便于跨语言复制配置。
 
+
+> 本分支面向 0.2.0；注册表发布前请从此仓库构建/安装。已发布的 0.1.0 不支持最新截图、JSON 与云浏览器契约。详情见 [迁移说明](./MIGRATION.md)。
+
 ## 安装与快速开始
 
 ```bash
@@ -41,8 +44,8 @@ from adscrawl import AdsCrawl
 
 client = AdsCrawl()
 html = client.html({"url": "https://www.adscrawl.net"})
-article = client.article({"url": "https://www.adscrawl.net"})
-print(article["title"], article["textContent"])
+article = client.json({"url": "https://www.adscrawl.net"})
+print(article)
 
 png = client.screenshot({
     "url": "https://www.adscrawl.net",
@@ -52,7 +55,7 @@ png = client.screenshot({
 Path("page.png").write_bytes(png)
 ```
 
-`html()` 默认返回 HTML；`markdown()` 返回 Markdown；`article()` 返回结构化文章；`screenshot()` 返回 PNG bytes。支持 `selector`、语言、时区、Cookie、指纹、User-Agent、托管 `countryCode` 或自定义 `proxy`。
+`html()` 默认返回 HTML；`markdown()` 返回 Markdown；`article()` 返回字段由页面决定的 JSON 对象；`screenshot()` 返回 PNG bytes。支持 `selector`、语言、时区、Cookie、指纹、User-Agent、托管 `countryCode` 或自定义 `proxy`。
 
 ## Proxy 与指纹演示
 
@@ -85,7 +88,13 @@ print(result["data"], result["missingFields"])
 
 ## 云浏览器与异步客户端
 
-`client.cloud_browsers` 提供 `create/list/get/start/stop/launch`。API key 启动和一键创建每次都必须传顶层自定义 `proxy`。返回 `stopping` 时需继续查询直到 `stopped`；关闭查看页面不会自动停止实例。
+先创建保存的配置，再调用 start。代理、Cookie、指纹放在 create/update 的 browserSettings 中，启动时传空参数即可。旧 launch 已移除，SDK 会直接提示迁移。
+
+启动结果可同时提供签名 CDP 链接与 Live 地址。CDP 链接为空时检查 cdpErrorCode 并重新获取 endpoint，不要重复启动。Live 需要拥有者登录；可实时查看 Agent 操作，并人工完成登录或验证码。关闭 CDP 或 Live 不会停止实例。
+
+stop 返回 stopping 表示仍在关闭，需查询到 stopped 后才确认释放。配置在停止后保留，delete 只能删除已停止的配置。列表与详情返回摘要，不保证包含 browserSettings。
+
+完整的创建、启动与确认停止示例：[examples/cloud_browser.py](./examples/cloud_browser.py)。新增筛选参数、CDP endpoint、文件 lease 接口与多格式采集见 [0.2 迁移说明](./MIGRATION.md)。
 
 ```python
 import asyncio

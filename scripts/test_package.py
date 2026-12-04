@@ -8,7 +8,7 @@ import venv
 
 
 root = pathlib.Path(__file__).resolve().parents[1]
-wheels = list((root / "dist").glob("adscrawl-*.whl"))
+wheels = list((pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else root / "dist").glob("adscrawl-*.whl"))
 if len(wheels) != 1:
     raise SystemExit(f"Expected one wheel, found {len(wheels)}")
 
@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix="adscrawl-wheel-") as directory:
             str(python),
             "-c",
             "from adscrawl import AdsCrawl, AsyncAdsCrawl, __version__; "
-            "assert __version__ == '0.1.0'; "
+            "assert __version__ == '0.2.0'; "
             "assert AdsCrawl.__name__ == 'AdsCrawl'; "
             "assert AsyncAdsCrawl.__name__ == 'AsyncAdsCrawl'",
         ],

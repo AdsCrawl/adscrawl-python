@@ -31,8 +31,8 @@ The project name was unclaimed when checked through PyPI's JSON endpoint on 2026
 Update `CHANGELOG.md` and keep the version in `pyproject.toml` and `src/adscrawl/__init__.py` identical. Commit the release, then create and push the matching tag:
 
 ```bash
-git tag v0.1.1
-git push origin main v0.1.1
+git tag v0.2.0
+git push origin main v0.2.0
 ```
 
 The workflow rejects a tag that does not match the package version. Published PyPI versions cannot be replaced; increment the version for every release.

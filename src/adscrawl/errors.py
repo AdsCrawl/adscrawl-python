@@ -48,11 +48,11 @@ class AdsCrawlResponseError(AdsCrawlError):
 
 
 _SENSITIVE_KEY = re.compile(
-    r"^(api[-_]?key|x-api-key|authorization|password|username|cookies?|token|controlToken|"
+    r"^(api[-_]?key|x-api-key|authorization|password|username|cookies?|token|controlToken|cdpToken|leaseId|"
     r"webSocketDebuggerUrl|cdpBaseUrl|controlUrl|connectUrl)$",
     re.IGNORECASE,
 )
-_QUERY_SECRET = re.compile(r"([?&](?:token|controlToken|apiKey|api_key)=)[^&#\s\"<>]+", re.IGNORECASE)
+_QUERY_SECRET = re.compile(r"([?&](?:token|controlToken|cdpToken|leaseId|apiKey|api_key)=)[^&#\s\"<>]+", re.IGNORECASE)
 _URL_CREDENTIALS = re.compile(r"(\b(?:https?|socks5)://)[^\s/@]+:[^\s/@]+@", re.IGNORECASE)
 
 

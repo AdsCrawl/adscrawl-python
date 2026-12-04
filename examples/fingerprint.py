@@ -34,7 +34,7 @@ png = client.screenshot({
         "clientRects": "random", "speechVoices": "random", "fonts": "random",
         "hardware": "random", "doNotTrack": "random",
     },
-}, timeout_ms=75_000)
+}, timeout_ms=100_000)
 output = Path(sys.argv[2] if len(sys.argv) > 2 else "browserscan.png")
 output.write_bytes(png)
 print(f"Saved fingerprint-check screenshot to {output}")

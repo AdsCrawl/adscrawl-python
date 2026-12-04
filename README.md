@@ -17,6 +17,9 @@ Turn a URL into rendered HTML, readable Markdown, structured data, or a PNG scre
 - Explicit request timeouts, response validation, and typed errors.
 - No automatic retries of metered requests or browser creation.
 
+
+> This branch targets 0.2.0. Build/install this checkout until the registry release is available. Published 0.1.0 does not support the current screenshot, JSON and cloud-browser contracts. See the [migration guide](./MIGRATION.md).
+
 ## Install
 
 ```bash
@@ -48,8 +51,8 @@ from adscrawl import AdsCrawl
 
 client = AdsCrawl()
 html = client.html({"url": "https://www.adscrawl.net"})
-article = client.article({"url": "https://www.adscrawl.net"})
-print(article["title"], article["textContent"])
+article = client.json({"url": "https://www.adscrawl.net"})
+print(article)
 
 png = client.screenshot({
     "url": "https://www.adscrawl.net",
@@ -103,7 +106,7 @@ png = client.screenshot({
         "speechVoices": "random", "fonts": "random",
         "hardware": "random", "doNotTrack": "random",
     },
-}, timeout_ms=75_000)
+}, timeout_ms=100_000)
 Path("browserscan.png").write_bytes(png)
 ```
 
@@ -160,26 +163,13 @@ finally:
 
 ## Persistent cloud browsers
 
-```python
-import os
-from adscrawl import AdsCrawl
+Create a saved profile, then start it with empty options. Put proxy, cookies and fingerprint settings in `browserSettings` on create/update. The removed `launch` operation now raises a migration error before making a request.
 
-client = AdsCrawl()
-server = os.environ["ADSCRAWL_PROXY_SERVER"]
-proxy = {"server": server}
-launched = client.cloud_browsers.launch({
-    "proxy": proxy,
-    "tabs": ["https://www.adscrawl.net"],
-})
-browser_id = launched["id"]
-try:
-    profile = client.cloud_browsers.get(browser_id)
-    print(profile["id"], profile["runtime"]["status"])
-finally:
-    client.cloud_browsers.stop(browser_id)
-```
+The start response can include both a signed CDP URL and an owner-authenticated Live URL. If `cdpBaseUrl` is null, inspect `cdpErrorCode` and request a new endpoint; do not start another browser. Open Live privately to watch the Agent, complete login or verification, and intervene. Closing Live or CDP does not stop the runtime.
 
-API-key starts and launches require a top-level custom `proxy` every time. A `stopping` response does not confirm shutdown; poll `get()` until `stopped`. Failed launches can expose a cleanup id as `AdsCrawlAPIError.id`.
+A `stopping` response is pending: poll the profile until `stopped`. Stop retains the profile; delete requires a stopped profile. List and detail responses are summaries and do not guarantee `browserSettings`.
+
+See the [complete create/start/confirmed-stop example](./examples/cloud_browser.py) and [0.2 migration guide](./MIGRATION.md) for filters, CDP endpoint, file leases and multi-format capture.
 
 ## Async client
 
@@ -202,11 +192,11 @@ The async facade runs the dependency-free standard-library HTTP transport in wor
 ```python
 from adscrawl import AdsCrawl, AdsCrawlAPIError, AdsCrawlTimeoutError
 
-client = AdsCrawl(base_url="https://api.adscrawl.net", timeout_ms=90_000)
+client = AdsCrawl(base_url="https://api.adscrawl.net", timeout_ms=160_000)
 try:
     text = client.markdown(
         {"url": "https://www.adscrawl.net", "timeoutMs": 60_000},
-        timeout_ms=75_000,
+        timeout_ms=100_000,
     )
     print(text)
 except AdsCrawlAPIError as error:
